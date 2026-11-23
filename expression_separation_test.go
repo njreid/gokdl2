@@ -40,3 +40,14 @@ func TestV2ExpressionStringsNeedSeparation(t *testing.T) {
 		}
 	}
 }
+
+// An expression string is a value, never a name: not a node name, a property key or a type annotation.
+func TestExpressionStringIsNotAName(t *testing.T) {
+	for _, input := range []string{"`node` 1", "node `key`=1", "node (`t`)1", "(`t`)node"} {
+		for _, v := range []ParseVersion{ParseVersionV1, ParseVersionV2} {
+			if _, err := ParseWithOptions(strings.NewReader(input), ParseOptions{Version: v}); err == nil {
+				t.Errorf("v%d %q: expected an error", v, input)
+			}
+		}
+	}
+}

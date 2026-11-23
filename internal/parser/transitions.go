@@ -220,6 +220,10 @@ var stateTransitions = map[parserState]map[tokenizer.TokenID]stateTransitionFunc
 			return nil
 		},
 		tokenizer.ClassString: func(c *ParseContext, t tokenizer.Token) error {
+			// a type annotation names a type; an expression string is code, not a name
+			if t.ID == tokenizer.ExpressionString {
+				return unexpectedToken(c, t)
+			}
 			c.typeAnnot = t
 			c.state = stateTypeDone
 			return nil
