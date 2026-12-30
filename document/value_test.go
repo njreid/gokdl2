@@ -33,7 +33,7 @@ func Test_unquoteRawTokenString(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.s, func(t *testing.T) {
-			got, _, err := unquoteRawTokenString([]byte(tt.s))
+			got, _, err := unquoteRawTokenString([]byte(tt.s), '"')
 			if (err != nil) != tt.wantErr {
 				t.Errorf("unquoteRawTokenString() error = %v, wantErr %v", err, tt.wantErr)
 				return

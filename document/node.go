@@ -307,7 +307,14 @@ const maxPooledBuf = 64 << 10
 // WriteToOptions writes the KDL representation of this node with the specified options. The output for each node is
 // assembled in a single buffer and written with one Write call (children are written by their own calls). Writing
 // stops at the first error, which is returned along with the number of bytes written so far.
+//
+// An Expression has no escapes, so writing one that KDL cannot hold literally is an error: one that is not valid
+// UTF-8, contains a control or text-direction character or a newline other than LF, or spans lines of which one is
+// only whitespace. In v1, three backticks in a row are an error too.
 func (n *Node) WriteToOptions(w io.Writer, opts NodeWriteOptions) (int64, error) {
+	if err := n.checkExpressions(opts.Version); err != nil {
+		return 0, err
+	}
 	var (
 		nw  int64
 		err error

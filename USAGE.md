@@ -49,7 +49,7 @@ fmt.Println(v1doc.Version, v2doc.Version)
 
 ## Expression strings
 
-`gokdl2` extends KDL with backtick-delimited **expression strings** for embedding code, such as CEL, JMESPath, SQL fragments or templates, without having to escape every quote. They parse to `document.Expression`, a string type distinct from ordinary KDL strings, so your code can tell an expression from plain text and pass it to an evaluator.
+`gokdl2` extends KDL with backtick-delimited **expression strings** for embedding code, such as CEL, JMESPath, SQL fragments or templates, without any escaping. They parse to `document.Expression`, a string type distinct from ordinary KDL strings, so your code can tell an expression from plain text and pass it to an evaluator.
 
 > **Non-standard.** Expression strings are a `gokdl2` extension, not part of the KDL specification. Other KDL parsers reject documents that use them. `gokdl2` accepts them in v1, v2 and automatic mode, with no option required.
 
@@ -72,17 +72,23 @@ policy ```
 
 That value is `request.path.startsWith("/admin")\n  && !request.auth.mfa`.
 
-Escapes work as in KDL quoted strings, in both forms:
+Expressions are **raw**: a backslash is an ordinary character, so a regular expression needs no doubling:
 
-| Escape | Meaning |
-|---|---|
-| `` \` `` | a literal backtick |
-| `\\` | a backslash |
-| `\n` `\r` `\t` `\b` `\f` `\s` | newline, carriage return, tab, backspace, form feed, space |
-| `\u{1F600}` | a Unicode code point (1–6 hex digits) |
-| `\` followed by whitespace or a newline | removes that whitespace, so a long line can be wrapped |
+```kdl
+rule `path.matches("^/v\d+\.\d+/")`
+```
 
-Any other escape is an error, including `\"`, because double quotes are literal. Comment markers (`//`, `/* */`) and `#` inside an expression are just text. There is no raw form (``#```…```#``), so a backslash always starts an escape.
+To write an expression that contains a backtick, put hashes around it, as with KDL v2 raw strings. Use more hashes if the text itself contains a backtick followed by one:
+
+```kdl
+rule #`request.headers.`x-user` != ""`#
+```
+
+Hashes also work around triple backticks. KDL v1 has no hashes; there, use the triple-backtick form, which may contain single backticks.
+
+Comment markers (`//`, `/* */`) and `#` inside an expression are just text.
+
+> **Changed in v0.8.0.** Before, expressions had the escapes of KDL quoted strings. Now `` `\\d` `` is two backslashes and a `d`: write `` `\d` ``. An escaped backtick (`` \` ``) now ends the expression: use hashes instead. `\n` and `\u{…}` are no longer converted, and a `\` at the end of a line no longer joins lines.
 
 ### Where expressions can appear
 
@@ -124,7 +130,9 @@ cel "request.auth.claims.role == \"admin\""
 
 ### Writing expressions
 
-Any `document.Expression` value is generated with backticks. A value containing a newline is written in triple-backtick form, and backticks inside the value are escaped.
+Any `document.Expression` value is generated with backticks. A value containing a newline is written in triple-backtick form, and hashes are added when the text needs them.
+
+Because there are no escapes, a few texts cannot be written: `Generate` and `Marshal` return an error for control characters, text-direction characters, newlines other than `\n`, invalid UTF-8, and a multi-line value with a line of nothing but whitespace. In v1, three backticks in a row are an error too.
 
 ```go
 node := document.NewNode()
