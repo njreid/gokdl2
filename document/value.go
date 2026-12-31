@@ -263,10 +263,8 @@ func (v *Value) value(b []byte, opts valueOpts) []byte {
 
 		if haveOpt(voNoQuotes) {
 			b = append(b, string(x)...)
-		} else if v.Flag.Has(FlagMultiLine) || strings.ContainsRune(string(x), '\n') {
-			b = AppendMultiLineExpressionString(b, string(x))
 		} else {
-			b = AppendQuotedString(b, string(x), '`')
+			b = x.appendTo(b, v.Flag, v.RawHashes, haveOpt(voVersionV2))
 		}
 
 	case *big.Int:
@@ -733,10 +731,10 @@ func unquoteQuotedTokenString(b []byte) (string, error) {
 	return v, err
 }
 
-// unquoteRawTokenString parses a raw KDL string token and returns the unquoted string plus its hash count.
-func unquoteRawTokenString(b []byte) (string, int, error) {
+// unquoteRawTokenString parses a raw KDL string token, or an expression string token, delimited by quote and returns the unquoted string plus its hash count.
+func unquoteRawTokenString(b []byte, quote byte) (string, int, error) {
 	// the tokenizer has already validated the string format, so we can safely just use byte offsets
-	p := bytes.IndexByte(b, '"')
+	p := bytes.IndexByte(b, quote)
 	if p == -1 {
 		return "", 0, fmt.Errorf("invalid raw string: missing opening quote")
 	}
@@ -764,8 +762,8 @@ func isMultilineStringToken(s string) bool {
 	return strings.HasPrefix(s[hashCount:], `"""`)
 }
 
-func isMultilineExpressionToken(s string) bool {
-	return strings.HasPrefix(s, "```")
+func isMultilineExpressionToken(b []byte) bool {
+	return bytes.HasPrefix(bytes.TrimLeft(b, "#"), []byte(expressionMultiLineQuote))
 }
 
 func keywordValue(data []byte) (interface{}, error) {
@@ -809,18 +807,16 @@ func ValueFromTokenInto(v *Value, t tokenizer.Token) error {
 			v.Flag = FlagQuoted
 		}
 	case tokenizer.ExpressionString:
-		s := bytesToString(t.Data)
-		if isMultilineExpressionToken(s) {
-			var expr string
-			expr, err = UnquoteMultiLineExpressionString(s)
-			v.Value = Expression(expr)
-			v.Flag = FlagExpression | FlagMultiLine
+		var expr string
+		v.Flag = FlagExpression
+		if isMultilineExpressionToken(t.Data) {
+			v.Flag |= FlagMultiLine
+			expr, v.RawHashes, err = unquoteMultiLineToken(bytesToString(t.Data), expressionMultiLineQuote, '`', true)
+			expr = lineEndings.Replace(expr)
 		} else {
-			var expr string
-			expr, err = UnquoteString(s)
-			v.Value = Expression(expr)
-			v.Flag = FlagExpression
+			expr, v.RawHashes, err = unquoteRawTokenString(t.Data, '`')
 		}
+		v.Value = Expression(expr)
 	case tokenizer.BareIdentifier:
 		v.Value = bytesToString(t.Data)
 		v.Flag = FlagBare
@@ -828,7 +824,7 @@ func ValueFromTokenInto(v *Value, t tokenizer.Token) error {
 		v.Value, err = parseNumber(t.Data, 2)
 		v.Flag = FlagBinary
 	case tokenizer.RawString:
-		v.Value, v.RawHashes, err = unquoteRawTokenString(t.Data)
+		v.Value, v.RawHashes, err = unquoteRawTokenString(t.Data, '"')
 		v.Flag = FlagRaw
 	case tokenizer.Decimal:
 		v.Value, err = parseNumber(t.Data, 10)

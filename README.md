@@ -6,6 +6,15 @@ This repository is an actively maintained fork of [`sblinch/kdl-go`](https://git
 
 ## What's New
 
+### v0.8.0
+
+**Breaking:** backtick expression strings are now raw, so code needs no escaping.
+
+- **Backslashes are ordinary characters:** write `` `\d+` ``, not `` `\\d+` ``. Documents that used escapes in expressions must be updated; see [USAGE.md](USAGE.md#expression-strings).
+- **Hashes fence backticks:** ``#`a.`b-c` > 1`#``, as in KDL v2 raw strings.
+- **Generating** returns an error for the few texts that cannot be written without escapes, such as control characters.
+- **Fixed:** in raw multi-line strings (`#"""`), a line after one ending in `\` kept its indentation.
+
 ### v0.7.2
 
 Comments survive a round trip, and the parser is much harder to trip up.
@@ -156,7 +165,7 @@ node
 
 ## Expression strings
 
-`gokdl2` adds backtick-delimited expression strings to KDL for embedding code, such as CEL, JMESPath or SQL, without escaping every quote. They parse to `document.Expression`, a string type distinct from plain strings:
+`gokdl2` adds backtick-delimited expression strings to KDL for embedding code, such as CEL, JMESPath or SQL, without any escaping. They parse to `document.Expression`, a string type distinct from plain strings:
 
 ````kdl
 rule (cel)`request.auth.claims.role == "admin"`
@@ -171,7 +180,7 @@ expr := doc.Nodes[0].Arguments[0].Value.(document.Expression)
 ```
 
 - Single backticks hold a one-line expression, and triple backticks a multi-line one, dedented like KDL v2 `"""` strings.
-- Escapes are those of KDL quoted strings, with `` \` `` for a backtick.
+- They are raw: a backslash is an ordinary character. Put hashes around an expression that contains a backtick: ``#`a.`b-c` > 1`#``.
 - They work as arguments and property values, with optional type annotations, in v1, v2 and auto mode.
 - They round-trip through generation and marshaling, and unmarshal into `document.Expression`, `string` or `interface{}`.
 

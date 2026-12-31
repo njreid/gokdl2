@@ -447,29 +447,28 @@ func AppendRawStringV2(b []byte, s string, hashCount int) []byte {
 //  3. The indentation of the closing """ line defines the base indentation stripped from all content lines.
 //  4. Escape sequences are processed as in regular quoted strings.
 func UnquoteMultiLineString(s string) (string, int, error) {
-	return unquoteMultiLineToken(s, `"""`, '"', true)
+	return unquoteMultiLineToken(s, `"""`, '"', strings.HasPrefix(s, "#"))
 }
 
-// UnquoteMultiLineExpressionString parses a triple-backtick multi-line expression string and returns its content.
+// UnquoteMultiLineExpressionString parses a triple-backtick multi-line expression string, with any hashes
+// around it, and returns its content. There are no escapes.
 func UnquoteMultiLineExpressionString(s string) (string, error) {
-	v, _, err := unquoteMultiLineToken(s, "```", '`', false)
-	return v, err
+	v, _, err := unquoteMultiLineToken(s, expressionMultiLineQuote, '`', true)
+	return lineEndings.Replace(v), err
 }
 
-func unquoteMultiLineToken(s string, delim string, quote byte, allowRaw bool) (string, int, error) {
+func unquoteMultiLineToken(s string, delim string, quote byte, raw bool) (string, int, error) {
 	hashCount := 0
-	if allowRaw {
-		for hashCount < len(s) && s[hashCount] == '#' {
-			hashCount++
-		}
+	for hashCount < len(s) && s[hashCount] == '#' {
+		hashCount++
+	}
 
-		if hashCount > 0 {
-			suffix := delim + strings.Repeat("#", hashCount)
-			if !strings.HasPrefix(s[hashCount:], delim) || !strings.HasSuffix(s, suffix) {
-				return "", 0, ErrInvalid
-			}
-			s = s[hashCount : len(s)-hashCount]
+	if hashCount > 0 {
+		suffix := delim + strings.Repeat("#", hashCount)
+		if !strings.HasPrefix(s[hashCount:], delim) || !strings.HasSuffix(s, suffix) {
+			return "", 0, ErrInvalid
 		}
+		s = s[hashCount : len(s)-hashCount]
 	}
 
 	if len(s) < len(delim)*2 || !strings.HasPrefix(s, delim) || !strings.HasSuffix(s, delim) {
@@ -488,7 +487,7 @@ func unquoteMultiLineToken(s string, delim string, quote byte, allowRaw bool) (s
 	inner = inner[openingLineEnd+openingNewlineLen:]
 
 	// raw strings have no escapes, so a trailing backslash line is content, not an escaped closing line
-	content, indent, closingEscaped, err := parseMultilineTail(inner, hashCount == 0)
+	content, indent, closingEscaped, err := parseMultilineTail(inner, !raw)
 	if err != nil {
 		return "", 0, err
 	}
@@ -496,11 +495,11 @@ func unquoteMultiLineToken(s string, delim string, quote byte, allowRaw bool) (s
 		return "", 0, fmt.Errorf("non-whitespace content on closing line of triple-quoted string")
 	}
 
-	dedented, err := dedentMultilineContent(content, indent)
+	dedented, err := dedentMultilineContent(content, indent, raw)
 	if err != nil {
 		return "", 0, err
 	}
-	if hashCount > 0 {
+	if raw {
 		return dedented, hashCount, nil
 	}
 	if closingEscaped {
@@ -603,7 +602,7 @@ func isInlineWhitespaceOnly(s string) bool {
 	return true
 }
 
-func dedentMultilineContent(content string, indent string) (string, error) {
+func dedentMultilineContent(content string, indent string, raw bool) (string, error) {
 	if content == "" {
 		return "", nil
 	}
@@ -624,7 +623,7 @@ func dedentMultilineContent(content string, indent string) (string, error) {
 
 		if strings.TrimSpace(line) == "" {
 			result.WriteString(newline)
-			continued = hasLineContinuation(line)
+			continued = !raw && hasLineContinuation(line)
 			continue
 		}
 		if !continued && !strings.HasPrefix(line, indent) {
@@ -636,7 +635,7 @@ func dedentMultilineContent(content string, indent string) (string, error) {
 			result.WriteString(line[len(indent):])
 		}
 		result.WriteString(newline)
-		continued = hasLineContinuation(line)
+		continued = !raw && hasLineContinuation(line)
 	}
 	return result.String(), nil
 }
@@ -745,9 +744,10 @@ func AppendMultiLineString(b []byte, s string) []byte {
 	return appendMultiLineQuotedString(b, s, '"', `"""`)
 }
 
-// AppendMultiLineExpressionString appends s, quoted for use as a triple-backtick multi-line expression string.
+// AppendMultiLineExpressionString appends s, delimited for use as a triple-backtick multi-line expression string, with
+// hashes around it if s contains three backticks in a row.
 func AppendMultiLineExpressionString(b []byte, s string) []byte {
-	return appendMultiLineQuotedString(b, s, '`', "```")
+	return Expression(s).appendTo(b, FlagMultiLine, 0, true)
 }
 
 // appendMultiLineQuotedString appends s as a multi-line string delimited by delim. The opening delimiter and the

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/njreid/gokdl2/relaxed"
 )
@@ -150,14 +151,14 @@ hashLoop:
 		}
 	}
 
-	if err := s.readRawStringContent(startHashes); err != nil {
+	if err := s.readRawStringContent('"', startHashes); err != nil {
 		return nil, err
 	}
 	return s.copyFromMark(), nil
 }
 
 // readRawStringContent reads the content of a raw string until the closing quote and hashes.
-func (s *Scanner) readRawStringContent(hashCount int) error {
+func (s *Scanner) readRawStringContent(quote rune, hashCount int) error {
 	for {
 		c, err := s.get()
 		if err != nil {
@@ -167,7 +168,7 @@ func (s *Scanner) readRawStringContent(hashCount int) error {
 			return err
 		}
 
-		if c == '"' {
+		if c == quote {
 			// potentially the end; check for hashCount hashes
 			matchedHashes := 0
 			for matchedHashes < hashCount {
@@ -204,8 +205,16 @@ func (s *Scanner) readSingleQuotedString() ([]byte, error) {
 	return s.readQuotedStringQ('\'')
 }
 
+// readExpressionString reads a single-line expression string (`...`) from the current position. It is raw: there are no
+// escapes, and it ends at the next backtick.
 func (s *Scanner) readExpressionString() ([]byte, error) {
-	return s.readQuotedStringQ('`')
+	s.pushMark()
+	defer s.popMark()
+	s.skip() // the opening backtick
+	if err := s.readRawStringContent('`', 0); err != nil {
+		return nil, err
+	}
+	return s.copyFromMark(), nil
 }
 
 // readQuotedString reads and returns a quoted string from the current position, or returns a non-nil error on failure.
@@ -393,8 +402,9 @@ func (s *Scanner) readHashToken() (TokenID, []byte, error) {
 	}
 
 	switch {
-	case c == '"' || c == '#':
-		// v2 raw string: #"..."# or #"""..."""# etc.; first '#' already consumed
+	case c == '"' || c == '`' || c == '#':
+		// v2 raw string: #"..."# or #"""..."""# etc., or the same with backticks for an expression string; first '#'
+		// already consumed
 		hashCount := 1
 		for {
 			next, err := s.peek()
@@ -412,8 +422,12 @@ func (s *Scanner) readHashToken() (TokenID, []byte, error) {
 		c1, c2, c3, err := s.peekThree()
 		if err == nil && c1 == '"' && c2 == '"' && c3 == '"' {
 			// leading hashes were already marked by readHashToken's caller or earlier
-			literal, err := s.readMultiLineStringRawNoMark(hashCount)
+			literal, err := s.readMultiLineRawNoMark('"', hashCount, true)
 			return QuotedString, literal, err
+		}
+		if err == nil && c1 == '`' && c2 == '`' && c3 == '`' {
+			literal, err := s.readMultiLineRawNoMark('`', hashCount, true)
+			return ExpressionString, literal, err
 		}
 
 		// next char must be '"' for regular raw string
@@ -421,14 +435,17 @@ func (s *Scanner) readHashToken() (TokenID, []byte, error) {
 		if err != nil {
 			return Unknown, nil, io.ErrUnexpectedEOF
 		}
-		if next != '"' {
+		if next != '"' && next != '`' {
 			return Unknown, nil, fmt.Errorf("expected '\"' after '#' in raw string")
 		}
-		// consume '"'
+		// consume the opening quote
 		s.skip()
 
-		if err := s.readRawStringContent(hashCount); err != nil {
+		if err := s.readRawStringContent(next, hashCount); err != nil {
 			return Unknown, nil, err
+		}
+		if next == '`' {
+			return ExpressionString, s.copyFromMark(), nil
 		}
 		return RawString, s.copyFromMark(), nil
 
@@ -528,67 +545,22 @@ func (s *Scanner) readMultiLineString() ([]byte, error) {
 func (s *Scanner) readMultiLineExpressionString() ([]byte, error) {
 	s.pushMark()
 	defer s.popMark()
-
-	for i := 0; i < 3; i++ {
-		if _, err := s.get(); err != nil {
-			return nil, io.ErrUnexpectedEOF
-		}
-	}
-
-	for {
-		c, err := s.peek()
-		if err != nil {
-			return nil, io.ErrUnexpectedEOF
-		}
-		if c == ' ' || c == '\t' {
-			s.skip()
-			continue
-		}
-		if c == '\n' || c == '\r' {
-			break
-		}
-		return nil, fmt.Errorf("non-whitespace content after opening triple-backtick")
-	}
-
-	for {
-		c, err := s.get()
-		if err != nil {
-			if err == io.EOF {
-				err = io.ErrUnexpectedEOF
-			}
-			return nil, err
-		}
-
-		if c == '\\' {
-			if _, err := s.get(); err != nil {
-				return nil, io.ErrUnexpectedEOF
-			}
-			continue
-		}
-
-		if c == '`' {
-			c2, c3, err := s.peekTwo()
-			if err == nil && c2 == '`' && c3 == '`' {
-				s.skip()
-				s.skip()
-				return s.copyFromMark(), nil
-			}
-		}
-	}
+	return s.readMultiLineRawNoMark('`', 0, true)
 }
 
 // readMultiLineStringRaw reads a KDL v2 triple-quoted multi-line string with hashCount hashes ("""...""" or #"""..."""#).
 func (s *Scanner) readMultiLineStringRaw(hashCount int) ([]byte, error) {
 	s.pushMark()
 	defer s.popMark()
-	return s.readMultiLineStringRawNoMark(hashCount)
+	return s.readMultiLineRawNoMark('"', hashCount, hashCount > 0)
 }
 
-// readMultiLineStringRawNoMark is like readMultiLineStringRaw but does not push its own mark.
-func (s *Scanner) readMultiLineStringRawNoMark(hashCount int) ([]byte, error) {
+// readMultiLineRawNoMark reads a multi-line string delimited by three times quote and hashCount hashes. Unless it is
+// raw, a backslash escapes the character that follows it. It does not push its own mark.
+func (s *Scanner) readMultiLineRawNoMark(quote rune, hashCount int, raw bool) ([]byte, error) {
 	// opening hashes were already consumed by readHashToken if hashCount > 0
 
-	// consume the opening """
+	// consume the opening delimiter
 	for i := 0; i < 3; i++ {
 		if _, err := s.get(); err != nil {
 			return nil, io.ErrUnexpectedEOF
@@ -609,7 +581,7 @@ func (s *Scanner) readMultiLineStringRawNoMark(hashCount int) ([]byte, error) {
 			// found the newline, now we can read the content
 			break
 		}
-		return nil, fmt.Errorf("non-whitespace content after opening triple-quote")
+		return nil, fmt.Errorf("non-whitespace content after opening %s", strings.Repeat(string(quote), 3))
 	}
 
 	// read until we find the closing """ followed by hashCount hashes
@@ -622,7 +594,7 @@ func (s *Scanner) readMultiLineStringRawNoMark(hashCount int) ([]byte, error) {
 			return nil, err
 		}
 
-		if c == '\\' && hashCount == 0 {
+		if c == '\\' && !raw {
 			// skip next char in standard multi-line strings
 			if _, err := s.get(); err != nil {
 				return nil, io.ErrUnexpectedEOF
@@ -630,10 +602,10 @@ func (s *Scanner) readMultiLineStringRawNoMark(hashCount int) ([]byte, error) {
 			continue
 		}
 
-		if c == '"' {
+		if c == quote {
 			// potentially the end; check if we have two more quotes
 			c2, c3, err := s.peekTwo()
-			if err == nil && c2 == '"' && c3 == '"' {
+			if err == nil && c2 == quote && c3 == quote {
 				s.skip() // 2nd "
 				s.skip() // 3rd "
 
